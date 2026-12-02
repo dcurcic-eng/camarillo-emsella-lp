@@ -291,6 +291,9 @@ a { color: inherit; text-decoration: none; }
 .lf.dark .fin b, .lf.dark .fin a { color: var(--porcelain); }
 @media (hover: hover) and (pointer: fine) { html:not(.tap) .lf .fin a:hover { color: var(--chestnut); } html:not(.tap) .lf.dark .fin a:hover { color: var(--mineral); } }
 .lf .consent { font: 400 max(calc(12 * var(--u)), 12px)/max(calc(18 * var(--u)), 1.4583em) var(--sans); color: var(--muted); }
+.lf-error { display: none; font: 400 max(calc(13 * var(--u)), 13px)/1.4 var(--sans); color: var(--chestnut); }
+.lf-error:not(:empty) { display: block; }
+.lf.dark .lf-error { color: var(--porcelain); }
 .lf-done { display: none; flex-direction: column; gap: calc(12 * var(--u)); padding-block: calc(24 * var(--u)); }
 .lf-done h3 { font: 400 calc(34 * var(--u))/calc(37 * var(--u)) var(--serif); }
 .lf-done p { font: 400 max(calc(15 * var(--u)), 15px)/max(calc(23 * var(--u)), 1.5em) var(--sans); }
@@ -1087,6 +1090,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
         <div class="fld"><label for="h-email">Email</label><input id="h-email" name="email" type="email" autocomplete="email" placeholder="you@email.com" required><span class="err">Please enter a valid email.</span></div>
       </div>
       <div class="fld"><label for="h-msg">What brings you in?</label><textarea id="h-msg" name="message" rows="3" placeholder="Tell us a little about what's going on"></textarea></div>
+      <div class="lf-error" role="alert" aria-live="polite"></div>
       <button type="submit" class="submit submit-dark">Claim My $99 Consult + Demo<span class="disc"><svg class="ic" aria-hidden="true"><use href="#i-arrow-right"/></svg></span></button>
       <p class="fin"><b>Cherry financing available.</b> Monthly payment plans, with 0% plans for qualified patients. Checking your options does not involve a hard credit check. <a href="https://www.csni.net/financing/" target="_blank" rel="noopener">See financing details</a></p>
       <p class="consent">By submitting, you agree to be contacted by phone, text or email about your visit. No spam, ever.</p>
@@ -1320,6 +1324,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
           <div class="fld"><label for="l-email">Email</label><input id="l-email" name="email" type="email" autocomplete="email" placeholder="you@email.com" required><span class="err">Please enter a valid email.</span></div>
         </div>
         <div class="fld"><label for="l-msg">What brings you in?</label><textarea id="l-msg" name="message" rows="3" placeholder="Tell us a little about what's going on"></textarea></div>
+        <div class="lf-error" role="alert" aria-live="polite"></div>
         <button type="submit" class="submit submit-light">Claim My $99 Consult + Demo<span class="disc"><svg class="ic" aria-hidden="true"><use href="#i-arrow-right"/></svg></span></button>
         <p class="fin"><b>Cherry financing available.</b> Monthly payment plans, with 0% plans for qualified patients. Checking your options does not involve a hard credit check. <a href="https://www.csni.net/financing/" target="_blank" rel="noopener">See financing details</a></p>
         <p class="consent">By submitting, you agree to be contacted by phone, text or email about your visit. No spam, ever.</p>
@@ -1702,23 +1707,83 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
   });
 
   /* ---------- Lead forms ---------- */
-  $$('form[data-lead]').forEach(form => form.addEventListener('submit', async e => {
-    e.preventDefault();
-    if (!form.checkValidity()) { form.reportValidity(); return; }
+  const LEAD_ENDPOINT = 'https://api.aevadigital.com/api/v1/contacts/add_contact_from_form/';
+  const LEAD_ORG = '90273cfd-83bf-4625-837b-676fe925158c';
+  const LEAD_FORM = '668';
+  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/;
+  // Accepts formatted input like (805) 738-6531 or +1 805 738 6531 and returns the 10 digits, or '' if invalid.
+  const usPhone = v => { const d = v.replace(/\D/g, '').replace(/^1(?=\d{10}$)/, ''); return /^\d{10}$/.test(d) ? d : ''; };
+
+  $$('form[data-lead]').forEach(form => {
     const btn = form.querySelector('.submit');
-    btn.setAttribute('aria-busy', 'true'); btn.disabled = true;
-    // Connect the clinic's lead endpoint (CRM or form handler) here. Nothing is sent anywhere yet.
-    const data = Object.fromEntries(new FormData(form));
-    window.dataLayer = window.dataLayer || [];
-    window.dataLayer.push({ event: 'generate_lead', form: 'emsella_99_consult_' + form.dataset.lead });
-    await new Promise(r => setTimeout(r, 500));
-    form.querySelector('[data-name]').textContent = data.first_name ? `, ${data.first_name.trim()}` : '';
-    form.classList.add('is-done');
-    const done = form.querySelector('.lf-done');
-    done.focus({ preventScroll: true });
-    if (hasGSAP && !REDUCED) gsap.from(done.children, { y: 12, autoAlpha: 0, duration: 0.6, ease: 'power3.out', stagger: 0.08 });
-    if (hasGSAP) ScrollTrigger.refresh();
-  }));
+    const errEl = form.querySelector('.lf-error');
+    const field = name => form.elements[name];
+    const showError = msg => { errEl.textContent = msg; };
+    const busy = on => { btn.disabled = on; on ? btn.setAttribute('aria-busy', 'true') : btn.removeAttribute('aria-busy'); };
+
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      showError('');
+      if (!form.checkValidity()) { form.reportValidity(); return; }
+
+      const first_name = field('first_name').value.trim();
+      const last_name = field('last_name').value.trim();
+      const email = field('email').value.trim();
+      const phone = usPhone(field('phone').value);
+      const message = field('message').value.trim();
+
+      if (!phone) { showError('Please enter a 10-digit US phone number.'); field('phone').focus(); return; }
+      if (!EMAIL_RE.test(email)) { showError('Please enter a valid email address.'); field('email').focus(); return; }
+
+      busy(true);
+
+      const fd = new FormData();
+      fd.append('first_name', first_name);
+      fd.append('last_name', last_name);
+      fd.append('phone', `+1${phone}`);
+      fd.append('email', email);
+      fd.append('checkbox', 'on');
+      fd.append('organization', LEAD_ORG);
+      fd.append('form', LEAD_FORM);
+      fd.append('message', message);
+      fd.append('form_location', window.location.href);
+
+      // Detect ad tracking params from URL
+      const urlParams = new URLSearchParams(window.location.search);
+      const trackingMap = { gclid: 'google', wbraid: 'google', gbraid: 'google', fbclid: 'meta', ttclid: 'tiktok' };
+      let trackingParam = '';
+      let adSource = 'other';
+      for (const [param, source] of Object.entries(trackingMap)) {
+        const val = urlParams.get(param);
+        if (val) { trackingParam = val; adSource = source; break; }
+      }
+      fd.append('tracking_param', trackingParam);
+      fd.append('ad_source', adSource);
+
+      try {
+        const res = await fetch(LEAD_ENDPOINT, { method: 'POST', body: fd });
+        if (!res.ok) {
+          const txt = await res.text().catch(() => res.statusText);
+          throw new Error(txt || 'Server error');
+        }
+      } catch (err) {
+        console.error(err);
+        showError('Submission failed. Please try again.');
+        busy(false);
+        return;
+      }
+
+      window.dataLayer = window.dataLayer || [];
+      window.dataLayer.push({ event: 'form-success', form: 'emsella_99_consult_' + form.dataset.lead });
+
+      form.querySelector('[data-name]').textContent = first_name ? `, ${first_name}` : '';
+      form.classList.add('is-done');
+      const done = form.querySelector('.lf-done');
+      done.focus({ preventScroll: true });
+      if (hasGSAP && !REDUCED) gsap.from(done.children, { y: 12, autoAlpha: 0, duration: 0.6, ease: 'power3.out', stagger: 0.08 });
+      if (hasGSAP) ScrollTrigger.refresh();
+    });
+  });
 })();
 </script>
 </body>
